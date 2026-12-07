@@ -47,8 +47,26 @@ final class LibusbTransport: ModemTransport {
     private var consecutiveTimeouts = 0
     private static var lastAutoResetDate: Date = .distantPast
     private static let autoResetCooldown: TimeInterval = 15
+    private static let sharedContextLock = NSLock()
+    private static var sharedContext: OpaquePointer?
 
     var isOpen: Bool { openFlag }
+
+    /// 进程级复用的 libusb 上下文，避免每次探测或关闭时调用 libusb_exit 反复启停
+    /// Darwin hotplug 线程并与 IOKit 设备拔出回调竞争。
+    private static func obtainSharedContext() -> OpaquePointer? {
+        sharedContextLock.lock()
+        defer { sharedContextLock.unlock() }
+        if let sharedContext {
+            return sharedContext
+        }
+        var context: OpaquePointer?
+        guard libusb_init(&context) == 0, let context else {
+            return nil
+        }
+        sharedContext = context
+        return context
+    }
 
     // MARK: - 设备检测
 
@@ -59,9 +77,7 @@ final class LibusbTransport: ModemTransport {
     /// 对当前在线的一代模块执行一次 USB 重置，触发 macOS 重新枚举设备与网卡。
     @discardableResult
     static func resetPresentDevice() -> Bool {
-        var context: OpaquePointer?
-        guard libusb_init(&context) == 0, let context else { return false }
-        defer { libusb_exit(context) }
+        guard let context = obtainSharedContext() else { return false }
 
         guard let handle = libusb_open_device_with_vid_pid(context, Self.vendorID, Self.productID) else {
             return false
@@ -72,9 +88,7 @@ final class LibusbTransport: ModemTransport {
 
     /// 枚举当前插在 Mac 上的大疆 4G 模块代际。
     static func presentGenerations() -> Set<DJIModuleGeneration> {
-        var context: OpaquePointer?
-        guard libusb_init(&context) == 0, let context else { return [] }
-        defer { libusb_exit(context) }
+        guard let context = obtainSharedContext() else { return [] }
 
         var list: UnsafeMutablePointer<OpaquePointer?>?
         let count = libusb_get_device_list(context, &list)
@@ -102,14 +116,12 @@ final class LibusbTransport: ModemTransport {
     func open() throws {
         guard !openFlag else { return }
 
-        var context: OpaquePointer?
-        guard libusb_init(&context) == 0, let context else {
+        guard let context = Self.obtainSharedContext() else {
             throw ModemError.usb("libusb 初始化失败")
         }
         self.context = context
 
         guard let handle = libusb_open_device_with_vid_pid(context, Self.vendorID, Self.productID) else {
-            libusb_exit(context)
             self.context = nil
             throw ModemError.deviceNotFound
         }
@@ -164,10 +176,7 @@ final class LibusbTransport: ModemTransport {
             libusb_close(handle)
             self.handle = nil
         }
-        if let context {
-            libusb_exit(context)
-            self.context = nil
-        }
+        self.context = nil
         openFlag = false
         consecutiveTimeouts = 0
         endpointIn = 0

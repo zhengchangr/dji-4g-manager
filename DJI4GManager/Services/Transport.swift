@@ -79,12 +79,17 @@ final class ModemSession {
         }
     }
 
-    /// 同步关闭并释放底层 USB 句柄。用于系统即将休眠（willSleep）等不能等待异步调度的时机。
-    func closeSync() {
-        queue.sync {
+    /// 同步关闭并释放底层 USB 句柄。用于系统即将休眠（willSleep）等不能等待异步调度的时机；
+    /// 带有超时保护，避免底层 USB I/O 卡顿时无限期阻塞主线程。
+    @discardableResult
+    func closeSync(timeout: TimeInterval = 1.5) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        queue.async {
             self.transport?.close()
             self.transport = nil
+            done.signal()
         }
+        return done.wait(timeout: .now() + timeout) == .success
     }
 
     func run<T>(_ body: @escaping (any ModemTransport) throws -> T) async throws -> T {

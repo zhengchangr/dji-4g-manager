@@ -948,8 +948,14 @@ static void darwin_exit (struct libusb_context *ctx) {
   UNUSED(ctx);
 
   usbi_mutex_lock(&darwin_cached_devices_mutex);
-  if (0 == --init_count) {
-    /* stop the event runloop and wait for the thread to terminate. */
+  bool last_exit = (0 == --init_count);
+  usbi_mutex_unlock(&darwin_cached_devices_mutex);
+
+  if (last_exit) {
+    /* stop the event runloop and wait for the thread to terminate.
+       Do not hold darwin_cached_devices_mutex while waiting for the hotplug
+       thread, because darwin_devices_attached / darwin_devices_detached acquire
+       darwin_cached_devices_mutex on that thread. */
     usbi_mutex_lock (&libusb_darwin_at_mutex);
     if (NULL != libusb_darwin_acfls) {
       CFRunLoopSourceSignal (libusb_darwin_acfls);
@@ -964,9 +970,10 @@ static void darwin_exit (struct libusb_context *ctx) {
     }
     usbi_mutex_unlock (&libusb_darwin_at_mutex);
 
+    usbi_mutex_lock(&darwin_cached_devices_mutex);
     darwin_cleanup_devices ();
+    usbi_mutex_unlock(&darwin_cached_devices_mutex);
   }
-  usbi_mutex_unlock(&darwin_cached_devices_mutex);
 }
 
 static int darwin_get_device_string(struct libusb_device *dev, 
