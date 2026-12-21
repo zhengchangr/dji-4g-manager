@@ -185,6 +185,74 @@ final class ATClientTests: XCTestCase {
         XCTAssertFalse(session.isConnected)
         XCTAssertFalse(transport.isOpen)
     }
+
+    func testParseIPAddressStripsQuotes() throws {
+        let transport = StaticTransport(responses: [
+            "AT+CGPADDR=1": "\r\n+CGPADDR: 1,\"10.102.137.85\"\r\nOK\r\n",
+        ])
+        let status = try ATClient.refreshStatus(transport: transport)
+        XCTAssertEqual(status.ipAddress, "10.102.137.85")
+    }
+
+    func testPhoneNumberRejectsICCIDInPhonebook() throws {
+        let transport = StaticTransport(responses: [
+            "AT+CNUM": "\r\nOK\r\n",
+            "AT+CPBS?": "\r\n+CPBS: \"SM\",1,250\r\nOK\r\n",
+            "AT+CPBS=\"ON\"": "OK\r\n",
+            "AT+CPBR=1,10": "\r\n+CPBR: 1,\"89860118801234567890\",129,\"\"\r\nOK\r\n",
+            "AT+CPBS=\"SM\"": "OK\r\n",
+        ])
+        let status = try ATClient.refreshStatus(transport: transport)
+        XCTAssertEqual(status.phoneNumber, "")
+        XCTAssertEqual(status.phoneNumberSource, "")
+    }
+
+    func testRefreshStatusReusesCachedStaticFields() throws {
+        final class RecordingTransport: ModemTransport {
+            var isOpen = true
+            var commands: [String] = []
+            func open() throws { isOpen = true }
+            func close() { isOpen = false }
+            func command(_ command: String, timeout: TimeInterval) throws -> String {
+                commands.append(command)
+                switch command {
+                case "AT+CSQ": return "+CSQ: 25,99\r\nOK\r\n"
+                case "AT+CGPADDR=1": return "+CGPADDR: 1,\"10.0.0.9\"\r\nOK\r\n"
+                case "AT+CPIN?": return "+CPIN: READY\r\nOK\r\n"
+                default: return "OK\r\n"
+                }
+            }
+            func commandWithPrompt(_ command: String, followUp: [UInt8], timeout: TimeInterval) throws -> String {
+                "OK\r\n"
+            }
+        }
+
+        var cached = ModuleStatus()
+        cached.manufacturer = "Baiwang"
+        cached.model = "QDC507"
+        cached.revision = "QDC507GLEFM21"
+        cached.imei = "861234567890123"
+        cached.phoneNumber = "+8613800138000"
+        cached.phoneNumberSource = "AT+CNUM"
+        cached.usbConfig = "\"usbcfg\",0x2CA3,0x4006"
+
+        let transport = RecordingTransport()
+        let updated = try ATClient.refreshStatus(transport: transport, cachedStatic: cached)
+
+        XCTAssertEqual(updated.manufacturer, "Baiwang")
+        XCTAssertEqual(updated.model, "QDC507")
+        XCTAssertEqual(updated.revision, "QDC507GLEFM21")
+        XCTAssertEqual(updated.imei, "861234567890123")
+        XCTAssertEqual(updated.phoneNumber, "+8613800138000")
+        XCTAssertEqual(updated.phoneNumberSource, "AT+CNUM")
+        XCTAssertEqual(updated.usbConfig, "\"usbcfg\",0x2CA3,0x4006")
+        XCTAssertEqual(updated.signalLevel, 25)
+        XCTAssertEqual(updated.ipAddress, "10.0.0.9")
+        XCTAssertFalse(transport.commands.contains("AT+CGSN"))
+        XCTAssertFalse(transport.commands.contains("AT+CNUM"))
+        XCTAssertFalse(transport.commands.contains("AT+CGMI"))
+        XCTAssertFalse(transport.commands.contains("AT+CGMR"))
+    }
 }
 
 private final class FailingTransport: ModemTransport {

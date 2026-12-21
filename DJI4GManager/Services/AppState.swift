@@ -94,6 +94,8 @@ final class AppState {
     private var lastSMSPoll = Date.distantPast
     private var seenSMSIDs = Set<Int>()
     private var activeESIMChannel: UInt8?
+    private var latestPathStatus = "未检测"
+    private var hasLoadedStaticStatus = false
 
     init() {
         manualPhoneNumber = UserDefaults.standard.string(forKey: "manualPhoneNumber") ?? ""
@@ -387,6 +389,7 @@ final class AppState {
                     phase = .gen2Only
                     status = ModuleStatus()
                     lastError = nil
+                    hasLoadedStaticStatus = false
                     recordEvent("usb", "检测到二代模块（无管理口通道）")
                 }
                 refreshNetworkState()
@@ -395,6 +398,7 @@ final class AppState {
                 if session.isConnected {
                     await session.close()
                 }
+                hasLoadedStaticStatus = false
                 if phase != .searching {
                     phase = .searching
                     status = ModuleStatus()
@@ -404,13 +408,15 @@ final class AppState {
                     recordEvent("usb", "模块已断开，等待重新连接")
                 }
             }
-            try? await Task.sleep(for: .seconds(2))
+            let sleepSeconds = isConnected ? max(2, refreshInterval) : 2
+            try? await Task.sleep(for: .seconds(sleepSeconds))
         }
     }
 
     private func connect() async {
         do {
             try await session.connect(LibusbTransport())
+            hasLoadedStaticStatus = false
             phase = .connected
             recordEvent("usb", "已连接一代模块管理口")
         } catch {
@@ -425,11 +431,15 @@ final class AppState {
         defer { isRefreshing = false }
 
         do {
-            status = try await session.run { try ATClient.refreshStatus(transport: $0) }
+            let cached = hasLoadedStaticStatus ? status : nil
+            status = try await session.run { try ATClient.refreshStatus(transport: $0, cachedStatic: cached) }
+            hasLoadedStaticStatus = true
             pdp = try await session.run { try ATClient.queryPDPStatus(transport: $0) }
             lastError = nil
         } catch let error as ModemError where error.isTransportFailure {
             lastError = error.localizedDescription
+            hasLoadedStaticStatus = false
+            phase = .searching
             recordEvent("refresh", "传输故障，关闭会话：\(error.localizedDescription)")
             await session.close()
         } catch {
@@ -447,7 +457,9 @@ final class AppState {
 
     /// 刷新模块网卡、系统网络服务与实时流量。
     private func refreshNetworkState() {
-        network = NetworkMonitor.snapshot()
+        var snapshot = NetworkMonitor.snapshot()
+        snapshot.pathStatus = latestPathStatus
+        network = snapshot
         networkServices = NetworkMonitor.services()
         updateSpeeds()
     }
@@ -484,6 +496,7 @@ final class AppState {
             @unknown default: text = "未知"
             }
             Task { @MainActor [weak self] in
+                self?.latestPathStatus = text
                 self?.network.pathStatus = text
             }
         }
@@ -535,7 +548,9 @@ final class AppState {
             try NetworkMonitor.setDefaultService(service.name, allServices: networkServices)
             lastError = "已把「\(service.name)」设为默认网络出口，正在生效…"
             recordEvent("network", "已将「\(service.name)」设为默认网络出口")
-            network = NetworkMonitor.snapshot()
+            var snapshot = NetworkMonitor.snapshot()
+            snapshot.pathStatus = latestPathStatus
+            network = snapshot
         } catch {
             lastError = error.localizedDescription
             recordEvent("network", "切换默认网络出口失败：\(error.localizedDescription)")

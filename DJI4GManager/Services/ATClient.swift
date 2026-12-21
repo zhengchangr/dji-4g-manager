@@ -5,22 +5,32 @@ enum ATClient {
 
     // MARK: - 状态
 
-    static func refreshStatus(transport: any ModemTransport) throws -> ModuleStatus {
+    static func refreshStatus(transport: any ModemTransport, cachedStatic: ModuleStatus? = nil) throws -> ModuleStatus {
         var status = ModuleStatus()
         status.isPresent = true
-        status.manufacturer = try query(transport, "AT+CGMI", prefix: "+CGMI:")
-        status.model = try query(transport, "AT+CGMM", prefix: "+CGMM:")
-        status.revision = parseFirmware(try queryRaw(transport, "AT+CGMR"))
-        status.imei = firstDigitsLine(try queryRaw(transport, "AT+CGSN"))
-        let phone = try readPhoneNumber(transport)
-        status.phoneNumber = phone.number
-        status.phoneNumberSource = phone.source
+        if let cached = cachedStatic {
+            status.manufacturer = cached.manufacturer
+            status.model = cached.model
+            status.revision = cached.revision
+            status.imei = cached.imei
+            status.phoneNumber = cached.phoneNumber
+            status.phoneNumberSource = cached.phoneNumberSource
+            status.usbConfig = cached.usbConfig
+        } else {
+            status.manufacturer = try query(transport, "AT+CGMI", prefix: "+CGMI:")
+            status.model = try query(transport, "AT+CGMM", prefix: "+CGMM:")
+            status.revision = parseFirmware(try queryRaw(transport, "AT+CGMR"))
+            status.imei = firstDigitsLine(try queryRaw(transport, "AT+CGSN"))
+            let phone = try readPhoneNumber(transport)
+            status.phoneNumber = phone.number
+            status.phoneNumberSource = phone.source
+            status.usbConfig = value(after: "+QCFG:", in: try queryRaw(transport, "AT+QCFG=\"usbcfg\""))
+        }
         status.simState = parseSIMState(try query(transport, "AT+CPIN?", prefix: "+CPIN:"))
         status.signalLevel = parseCSQ(try query(transport, "AT+CSQ", prefix: "+CSQ:"))
         status.operatorName = parseOperator(try query(transport, "AT+COPS?", prefix: "+COPS:"))
         parseQNWInfo(try query(transport, "AT+QNWINFO", prefix: "+QNWINFO:"), into: &status)
         status.usbNetMode = parseUSBNetMode(try query(transport, "AT+QCFG=\"usbnet\"", prefix: "+QCFG:"))
-        status.usbConfig = value(after: "+QCFG:", in: try queryRaw(transport, "AT+QCFG=\"usbcfg\""))
         status.ipAddress = parseIPAddress(try query(transport, "AT+CGPADDR=1", prefix: "+CGPADDR:"))
         status.lastUpdated = Date()
         return status
@@ -397,13 +407,15 @@ enum ATClient {
             .replacingOccurrences(of: "(", with: "")
             .replacingOccurrences(of: ")", with: "")
         let digits = candidate.filter { $0.isNumber }
-        guard digits.count >= 8 else { return nil }
+        // E.164 电话号码最长 15 位；过滤掉 AT+CPBR 可能误返回的 19~20 位 ICCID（如 8986...）。
+        guard (8 ... 15).contains(digits.count) else { return nil }
         return candidate
     }
 
     private static func parseIPAddress(_ value: String) -> String {
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\""))
         for part in value.split(separator: ",") {
-            let trimmed = part.trimmingCharacters(in: .whitespaces)
+            let trimmed = part.trimmingCharacters(in: trimSet)
             if trimmed.contains(".") { return trimmed }
         }
         return ""
