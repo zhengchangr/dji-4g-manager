@@ -33,7 +33,7 @@ struct ContentView: View {
     }
 
     private var sidebarFooter: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(indicatorColor)
@@ -42,6 +42,14 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Button {
+                appState.reportLogsToGitHub()
+            } label: {
+                Label("上报日志", systemImage: "arrow.up.doc")
+                    .font(.caption)
+            }
+            .buttonStyle(.link)
+            .help("收集并脱敏诊断日志，打开 GitHub 问题反馈页面")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)

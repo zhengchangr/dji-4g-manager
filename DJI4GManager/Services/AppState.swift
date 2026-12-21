@@ -52,6 +52,17 @@ final class AppState {
     }
     var atLog: [ATLogEntry] = []
 
+    struct EventLogEntry: Identifiable, Equatable {
+        let id = UUID()
+        let date: Date
+        let category: String
+        let message: String
+    }
+    var eventLog: [EventLogEntry] = []
+    var logReportFeedback: String?
+
+    private static let maxEventLogEntries = 200
+
     /// 系统唤醒后自动恢复 4G 网络时的进度状态（为 nil 表示当前未在恢复）。
     struct WakeRecoveryProgress: Equatable {
         var step: String
@@ -117,6 +128,7 @@ final class AppState {
 
     func start() {
         guard detectionTask == nil else { return }
+        recordEvent("lifecycle", "应用启动（版本 \(AppUpdater.currentVersion)）")
         requestNotificationPermission()
         startPathMonitor()
         startPowerObservers()
@@ -172,6 +184,7 @@ final class AppState {
         if network.isAvailable || status.usbNetMode == 1 {
             hadActiveNetworkBeforeSleep = true
         }
+        recordEvent("power", "系统即将休眠，释放 USB 会话（休眠前网络活跃：\(hadActiveNetworkBeforeSleep)）")
         isSystemSleeping = true
         session.closeSync()
         lastCounters = nil
@@ -184,6 +197,7 @@ final class AppState {
         isSystemSleeping = true
         let needsNetworkCheck = hadActiveNetworkBeforeSleep
         hadActiveNetworkBeforeSleep = false
+        recordEvent("power", "系统已唤醒（需要检查 4G 网络：\(needsNetworkCheck)）")
         if needsNetworkCheck {
             wakeRecovery = WakeRecoveryProgress(step: "电脑已唤醒，正在等待系统恢复 USB 连接…", progress: 0.15)
         }
@@ -210,6 +224,7 @@ final class AppState {
             }
             refreshNetworkState()
             if network.isAvailable {
+                recordEvent("wake", "唤醒后 4G 网卡已正常就绪")
                 wakeRecovery = nil
                 return
             }
@@ -224,10 +239,12 @@ final class AppState {
             return
         }
         guard LibusbTransport.presentGenerations().contains(.gen1) else {
+            recordEvent("wake", "唤醒后未检测到一代模块，取消自动恢复")
             wakeRecovery = nil
             return
         }
 
+        recordEvent("wake", "检测到 4G 网卡掉线，尝试重启模块恢复")
         wakeRecovery = WakeRecoveryProgress(step: "检测到 4G 网卡掉线，正在重启模块以恢复网络…", progress: 0.45)
 
         if !session.isConnected {
@@ -257,7 +274,9 @@ final class AppState {
 
         guard triggeredRecovery else {
             wakeRecovery = nil
-            lastError = "唤醒后无法自动恢复模块，请尝试重新插拔 USB 线。"
+            let message = "唤醒后无法自动恢复模块，请尝试重新插拔 USB 线。"
+            lastError = message
+            recordEvent("wake", message)
             return
         }
 
@@ -276,6 +295,7 @@ final class AppState {
 
             refreshNetworkState()
             if network.isAvailable {
+                recordEvent("wake", "唤醒后 4G 网络已自动恢复（耗时约 \(stepIndex) 秒）")
                 wakeRecovery = WakeRecoveryProgress(step: "4G 网络已恢复", progress: 1.0)
                 lastError = nil
                 try? await Task.sleep(for: .milliseconds(900))
@@ -294,7 +314,9 @@ final class AppState {
         }
 
         wakeRecovery = nil
-        lastError = "自动恢复 4G 网络超时，请尝试重新插拔模块或在「上网」页点击仅重启。"
+        let timeoutMessage = "自动恢复 4G 网络超时，请尝试重新插拔模块或在「上网」页点击仅重启。"
+        lastError = timeoutMessage
+        recordEvent("wake", timeoutMessage)
     }
 
     // MARK: - 软件更新
@@ -309,7 +331,9 @@ final class AppState {
                 updatePhase = .upToDate
             }
         } catch {
-            updatePhase = .failed("无法检查更新：\(error.localizedDescription)")
+            let message = "无法检查更新：\(error.localizedDescription)"
+            updatePhase = .failed(message)
+            recordEvent("update", message)
         }
     }
 
@@ -319,7 +343,9 @@ final class AppState {
             let stagedApp = try await AppUpdater.prepareUpdate(update)
             updatePhase = .downloaded(update, stagedApp)
         } catch {
-            updatePhase = .failed("下载失败：\(error.localizedDescription)")
+            let message = "下载失败：\(error.localizedDescription)"
+            updatePhase = .failed(message)
+            recordEvent("update", message)
         }
     }
 
@@ -327,8 +353,11 @@ final class AppState {
         do {
             try AppUpdater.scheduleInstall(stagedApp: stagedApp)
             updatePhase = .installing
+            recordEvent("update", "已安排安装更新：\(update.tagName)")
         } catch {
-            updatePhase = .failed("安装失败：\(error.localizedDescription)")
+            let message = "安装失败：\(error.localizedDescription)"
+            updatePhase = .failed(message)
+            recordEvent("update", message)
         }
     }
 
@@ -358,6 +387,7 @@ final class AppState {
                     phase = .gen2Only
                     status = ModuleStatus()
                     lastError = nil
+                    recordEvent("usb", "检测到二代模块（无管理口通道）")
                 }
                 refreshNetworkState()
             } else {
@@ -371,6 +401,7 @@ final class AppState {
                     network = NetworkSnapshot()
                     networkServices = []
                     lastCounters = nil
+                    recordEvent("usb", "模块已断开，等待重新连接")
                 }
             }
             try? await Task.sleep(for: .seconds(2))
@@ -381,8 +412,10 @@ final class AppState {
         do {
             try await session.connect(LibusbTransport())
             phase = .connected
+            recordEvent("usb", "已连接一代模块管理口")
         } catch {
             phase = .searching
+            recordEvent("usb", "连接模块失败：\(error.localizedDescription)")
         }
     }
 
@@ -397,9 +430,11 @@ final class AppState {
             lastError = nil
         } catch let error as ModemError where error.isTransportFailure {
             lastError = error.localizedDescription
+            recordEvent("refresh", "传输故障，关闭会话：\(error.localizedDescription)")
             await session.close()
         } catch {
             lastError = error.localizedDescription
+            recordEvent("refresh", "刷新状态失败：\(error.localizedDescription)")
         }
 
         refreshNetworkState()
@@ -466,8 +501,10 @@ final class AppState {
             phase = .switching
             await session.close()
             lastError = "已切换，模块正在重启并重新枚举 USB 接口…"
+            recordEvent("modem", "切换 USB 模式为 \(mode)")
         } catch {
             lastError = error.localizedDescription
+            recordEvent("modem", "切换 USB 模式 \(mode) 失败：\(error.localizedDescription)")
         }
     }
 
@@ -478,8 +515,10 @@ final class AppState {
             phase = .switching
             await session.close()
             lastError = "模块已重启，等待重新连接…"
+            recordEvent("modem", "手动触发模块重启")
         } catch {
             lastError = error.localizedDescription
+            recordEvent("modem", "模块重启失败：\(error.localizedDescription)")
         }
     }
 
@@ -487,15 +526,19 @@ final class AppState {
     func makeModuleDefaultRoute() async {
         networkServices = NetworkMonitor.services()
         guard let service = moduleService else {
-            lastError = "没有找到模块对应的网络服务（Baiwang / \(network.activeInterface)），请先确认模块网卡已就绪。"
+            let message = "没有找到模块对应的网络服务（Baiwang / \(network.activeInterface)），请先确认模块网卡已就绪。"
+            lastError = message
+            recordEvent("network", message)
             return
         }
         do {
             try NetworkMonitor.setDefaultService(service.name, allServices: networkServices)
             lastError = "已把「\(service.name)」设为默认网络出口，正在生效…"
+            recordEvent("network", "已将「\(service.name)」设为默认网络出口")
             network = NetworkMonitor.snapshot()
         } catch {
             lastError = error.localizedDescription
+            recordEvent("network", "切换默认网络出口失败：\(error.localizedDescription)")
         }
     }
 
@@ -625,6 +668,56 @@ final class AppState {
         } catch {
             atLog.append(ATLogEntry(command: command, response: error.localizedDescription, date: Date()))
             return error.localizedDescription
+        }
+    }
+
+    // MARK: - 诊断日志与上报
+
+    func recordEvent(_ category: String, _ message: String) {
+        eventLog.append(EventLogEntry(date: Date(), category: category, message: message))
+        if eventLog.count > Self.maxEventLogEntries {
+            eventLog.removeFirst(eventLog.count - Self.maxEventLogEntries)
+        }
+    }
+
+    var phaseDescription: String {
+        switch phase {
+        case .searching: "searching"
+        case .connected: "connected"
+        case .switching: "switching"
+        case .gen2Only: "gen2Only"
+        case .failed(let message): "failed(\(message))"
+        }
+    }
+
+    func diagnosticSnapshot() -> DiagnosticLogReporter.Snapshot {
+        DiagnosticLogReporter.Snapshot(
+            appVersion: AppUpdater.currentVersion,
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            architecture: DiagnosticLogReporter.currentArchitecture,
+            phaseDescription: phaseDescription,
+            detectedGeneration: detectedGeneration?.displayName ?? "",
+            status: status,
+            manualPhoneNumber: manualPhoneNumber,
+            pdp: pdp,
+            network: network,
+            networkServices: networkServices,
+            esim: esim,
+            smsCount: messages.count,
+            lastError: lastError,
+            events: eventLog,
+            atLog: atLog
+        )
+    }
+
+    func reportLogsToGitHub() {
+        recordEvent("log", "用户发起 GitHub 日志上报")
+        logReportFeedback = DiagnosticLogReporter.openGitHubIssue(with: diagnosticSnapshot())
+    }
+
+    func exportDiagnosticLog() {
+        if let feedback = DiagnosticLogReporter.exportLogFile(with: diagnosticSnapshot()) {
+            logReportFeedback = feedback
         }
     }
 

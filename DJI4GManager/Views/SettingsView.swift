@@ -47,6 +47,29 @@ struct SettingsView: View {
                 Label("内置 libusb 1.0.30（LGPL-2.1-or-later）。", systemImage: "doc.text")
             }
 
+            Section("诊断与日志") {
+                Text("收集应用与系统版本、模块与网络状态、PDP/eSIM 概要、最近运行事件与 AT 记录。IMEI、本机号码、EID 和 ICCID 会自动脱敏，不包含短信正文与发件人号码。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Button {
+                        appState.reportLogsToGitHub()
+                    } label: {
+                        Label("上报日志（GitHub）", systemImage: "paperplane")
+                    }
+                    Button {
+                        appState.exportDiagnosticLog()
+                    } label: {
+                        Label("导出日志文件…", systemImage: "square.and.arrow.up")
+                    }
+                }
+                if let feedback = appState.logReportFeedback {
+                    Label(feedback, systemImage: "checkmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("软件更新") {
                 switch appState.updatePhase {
                 case .idle:
