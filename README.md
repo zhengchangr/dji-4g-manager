@@ -106,7 +106,7 @@ xcodebuild -project DJI4GManager.xcodeproj -scheme DJI4GManager test
 
 ## 许可
 
-- 应用代码：MIT License，见 [LICENSE](LICENSE)。
+- 应用代码：MIT + NO CLAUDE License (MITNC-1.0)，见 [LICENSE](LICENSE)。
 - 内置 [libusb 1.0.30](https://libusb.info)，LGPL-2.1-or-later，许可证见 `Packages/CLibusb/COPYING`。
 
 ## 参考与致谢
